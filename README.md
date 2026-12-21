@@ -290,6 +290,24 @@ cd physicsnemo
 uv sync --extra cu13
 ```
 
+### AMD GPUs (ROCm)
+
+On Linux, PhysicsNeMo runs on AMD Instinct and Radeon GPUs with the ROCm builds of
+PyTorch and Warp. Install those first, naming your GPU's target in the PyTorch extra
+(for example `gfx942` for MI300 or `gfx1100` for Radeon PRO W7900), then PhysicsNeMo:
+
+```bash
+pip install "torch[device-gfx942]==2.13.0+rocm10.2.0" "torchvision==0.28.0+rocm10.2.0" \
+  --index-url https://stable.repo.amd.com/rocm/whl-next/ --extra-index-url https://pypi.org/simple
+pip install https://github.com/AMD-Ecosystem/warp/releases/download/v1.17.0-amd0/warp_lang-1.17.0+rocm10.2.amd0-py3-none-manylinux_2_28_x86_64.whl \
+  --extra-index-url https://stable.repo.amd.com/rocm/whl-next/
+pip install nvidia-physicsnemo
+```
+
+From a source checkout, replace the last command with `pip install .`. The `cu12`
+and `cu13` extras are for NVIDIA GPUs and do not apply. Features that need DALI,
+NATTEN or nvFuser are not available on ROCm.
+
 ### Notice and Disclaimer
 
 Installing PhysicsNeMo downloads its dependencies. Some datapipes and examples
