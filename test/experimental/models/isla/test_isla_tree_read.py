@@ -2939,9 +2939,11 @@ def test_the_float32_gluon_forward_fills_a_multiprocessor(hid, want, monkeypatch
     255); at 16 the threads bound it (16 programs of 4 warps); at 256 none fits."""
     import types
 
-    gluon = pytest.importorskip(
-        "physicsnemo.experimental.models.isla._fused_basis_gluon"
-    )
+    try:
+        from physicsnemo.experimental.models.isla import _fused_basis_gluon as gluon
+    except (ImportError, AttributeError) as e:
+        ### (a Triton other than the tested ones may lack the Gluon names it binds)
+        pytest.skip(f"the Gluon basis kernels' module does not import: {e!r}")
     props = types.SimpleNamespace(
         shared_memory_per_multiprocessor=233472,
         shared_memory_per_block_optin=232448,
