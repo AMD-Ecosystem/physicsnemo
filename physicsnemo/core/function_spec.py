@@ -800,10 +800,11 @@ class FunctionSpec:
         # on the host for its pending work, which would make every scope exit
         # synchronous, so one guard per device is kept and reused there.
         if torch.version.hip is not None:
-            guard = _hip_guard_streams.get(wp_launch_stream.device.alias)
+            key = str(wp_launch_stream.device)
+            guard = _hip_guard_streams.get(key)
             if guard is None:
                 guard = wp.Stream(wp_launch_stream.device)
-                _hip_guard_streams[wp_launch_stream.device.alias] = guard
+                _hip_guard_streams[key] = guard
         else:
             guard = wp.Stream(wp_launch_stream.device)
         try:

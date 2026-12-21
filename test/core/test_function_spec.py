@@ -385,6 +385,7 @@ def test_warp_stream_scope_forwards_sync_options(monkeypatch, sync_enter, sync_e
 
     monkeypatch.setattr(function_spec.wp, "Stream", DummyGuard)
     monkeypatch.setattr(function_spec.wp, "ScopedStream", scoped_stream)
+    monkeypatch.setattr(function_spec, "_hip_guard_streams", {})
 
     stream = DummyStream()
     with FunctionSpec.warp_stream_scope(
@@ -394,6 +395,19 @@ def test_warp_stream_scope_forwards_sync_options(monkeypatch, sync_enter, sync_e
 
     assert events == [
         ("guard", "cuda:0"),
+        ("enter", stream, sync_enter, sync_exit),
+        ("body",),
+        ("wait", stream),
+    ]
+
+    # ROCm reuses the device's guard stream; CUDA creates one per scope.
+    events.clear()
+    with FunctionSpec.warp_stream_scope(
+        stream, sync_enter=sync_enter, sync_exit=sync_exit
+    ):
+        events.append(("body",))
+    created = [] if torch.version.hip is not None else [("guard", "cuda:0")]
+    assert events == created + [
         ("enter", stream, sync_enter, sync_exit),
         ("body",),
         ("wait", stream),
