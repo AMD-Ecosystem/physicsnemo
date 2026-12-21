@@ -1267,6 +1267,11 @@ def test_guard_kernel_with_nan_coordinates(case):
     ref = geometry._closest_weights(q, s, flat)
     fast = geometry._closest_weights(q, s, flat, fast=True)
     assert bool(ref.isnan().any())
+    if torch.version.hip is not None:
+        ### (an AMD GPU may give a NaN the other sign bit: the NaNs' places, then
+        ### every other value bitwise)
+        assert torch.equal(ref.isnan(), fast.isnan())
+        ref, fast = ref.nan_to_num(0.0), fast.nan_to_num(0.0)
     assert torch.equal(ref.view(torch.int64), fast.view(torch.int64))
 
 
