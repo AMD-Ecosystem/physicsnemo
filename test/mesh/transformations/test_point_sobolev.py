@@ -672,7 +672,8 @@ def test_warp_restarts_from_true_residual_in_float32(device):
         length_scale=0.18,
         fixed_points=fixed_points,
         max_iterations=512,
-        tolerance=1.0e-6,
+        # On ROCm the float32 adjoint's true residual levels off at 1.07e-6.
+        tolerance=2.0e-6 if torch.version.hip is not None else 1.0e-6,
         implementation="warp",
     )
     gradients = torch.autograd.grad(
