@@ -75,6 +75,7 @@ def _init(rank: int, world_size: int, port: int, manager: bool = False) -> None:
     # Hide the GPUs before anything queries them, so that DistributedManager
     # picks gloo and CPU devices on a GPU host too (these workers run on CPU).
     os.environ["CUDA_VISIBLE_DEVICES"] = ""
+    os.environ["HIP_VISIBLE_DEVICES"] = ""  # takes precedence on ROCm when set
     os.environ["MASTER_ADDR"] = "127.0.0.1"
     os.environ["MASTER_PORT"] = str(port)
     os.environ["RANK"] = str(rank)
