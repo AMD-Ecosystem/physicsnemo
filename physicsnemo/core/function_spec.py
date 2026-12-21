@@ -63,6 +63,10 @@ class Implementation:
         return self.func(*args, **kwargs)
 
 
+# Per-device guard streams of ``FunctionSpec.warp_stream_scope`` on ROCm.
+_hip_guard_streams: Dict[str, wp.Stream] = {}
+
+
 class FunctionSpec:
     """Base class for PhysicsNeMo function wrappers.
 
@@ -792,8 +796,16 @@ class FunctionSpec:
 
         # Blocking, Warp-owned guard stream on the same device as the borrowed
         # stream. Created before the scope so it is ready to install the guard
-        # once the launch has been enqueued.
-        guard = wp.Stream(wp_launch_stream.device)
+        # once the launch has been enqueued. On ROCm, destroying a stream waits
+        # on the host for its pending work, which would make every scope exit
+        # synchronous, so one guard per device is kept and reused there.
+        if torch.version.hip is not None:
+            guard = _hip_guard_streams.get(wp_launch_stream.device.alias)
+            if guard is None:
+                guard = wp.Stream(wp_launch_stream.device)
+                _hip_guard_streams[wp_launch_stream.device.alias] = guard
+        else:
+            guard = wp.Stream(wp_launch_stream.device)
         try:
             with wp.ScopedStream(
                 wp_launch_stream,
