@@ -712,6 +712,9 @@ def test_an_error_of_the_run_inside_a_kernel_still_raises(monkeypatch):
 
 @pytest.mark.cuda
 @requires_cuda_triton
+@pytest.mark.skipif(
+    not fused_basis._PTX, reason="the tables are read by PTX only on CUDA"
+)
 def test_a_triton_that_refuses_the_inline_assembly_reads_the_tables_by_tl_load_bitwise(
     monkeypatch,
 ):
