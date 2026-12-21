@@ -201,8 +201,13 @@ def local_solar_time(
 
 if triton.available:
     tl = triton.language
-    fsin = _libdevice.fast_sinf
-    fcos = _libdevice.fast_cosf
+    if torch.version.hip is not None:
+        # ROCm's libdevice has no fast_sinf/fast_cosf.
+        fsin = _libdevice.sin
+        fcos = _libdevice.cos
+    else:
+        fsin = _libdevice.fast_sinf
+        fcos = _libdevice.fast_cosf
     isnan = _libdevice.isnan
 
     @triton.jit
