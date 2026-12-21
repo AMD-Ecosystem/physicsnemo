@@ -195,6 +195,24 @@ class TestGetInstalledVersionNormalization:
                 result = get_installed_version("cupy")
                 assert result == "13.0.0"
 
+    def test_alternate_distribution_name(self):
+        """Finds rmm installed as the amd-hipmm distribution."""
+
+        def mock_version(name):
+            if name == "amd-hipmm":
+                return "5.0.0"
+            raise metadata.PackageNotFoundError(name)
+
+        with patch(
+            "physicsnemo.core.version_check.metadata.version", side_effect=mock_version
+        ):
+            with patch(
+                "physicsnemo.core.version_check.metadata.distributions",
+                return_value=[],
+            ):
+                assert get_installed_version("rmm") == "5.0.0"
+                assert get_installed_version("numpy") is None
+
     def test_no_false_positive_without_hyphen(self):
         """Ensures 'torch' doesn't match 'torchvision' (no hyphen delimiter)."""
         # Create mock distribution for torchvision

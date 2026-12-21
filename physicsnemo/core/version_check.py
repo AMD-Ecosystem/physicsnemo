@@ -374,6 +374,14 @@ _VARIANT_BASE_PACKAGES: frozenset = frozenset(
     }
 )
 
+# Packages whose ROCm builds are distributed under a different name but
+# install the same importable module.
+_ALTERNATE_DISTRIBUTIONS: dict = {
+    "cupy": ("amd-cupy",),
+    "pylibraft": ("amd-pylibraft",),
+    "rmm": ("amd-hipmm",),
+}
+
 
 @functools.lru_cache(maxsize=None)
 def get_installed_version(distribution_name: str) -> Optional[str]:
@@ -417,6 +425,13 @@ def get_installed_version(distribution_name: str) -> Optional[str]:
         return metadata.version(normalized_name)
     except metadata.PackageNotFoundError:
         pass
+
+    # Try distributions that install the same module under another name.
+    for alternate in _ALTERNATE_DISTRIBUTIONS.get(normalized_name, ()):
+        try:
+            return metadata.version(alternate)
+        except metadata.PackageNotFoundError:
+            pass
 
     # Handle variant packages like cupy-cuda12x when searching for cupy.
     # Only apply prefix matching for packages registered in
