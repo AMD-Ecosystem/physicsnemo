@@ -23,7 +23,7 @@ from physicsnemo.testing import common
 from physicsnemo.testing.pytest_plugin import requires_module
 
 
-@requires_module("apex")
+@requires_module("apex.contrib.group_norm")
 def test_song_unet_global_indexing(apex_device):
     if "cpu" in apex_device:
         pytest.skip("Apex GN is not supported on CPU")
@@ -63,7 +63,7 @@ def test_song_unet_global_indexing(apex_device):
     assert torch.equal(pos_embed, global_index)
 
 
-@requires_module("apex")
+@requires_module("apex.contrib.group_norm")
 def test_song_unet_constructor(apex_device):
     """Test the Song UNet constructor options"""
 
@@ -115,7 +115,7 @@ def test_song_unet_constructor(apex_device):
     assert output_image.shape == (1, out_channels, img_resolution, img_resolution * 2)
 
 
-@requires_module("apex")
+@requires_module("apex.contrib.group_norm")
 def test_song_unet_position_embedding(apex_device):
     if "cpu" in apex_device:
         pytest.skip("Apex GN is not supported on CPU")
@@ -165,7 +165,7 @@ def test_song_unet_position_embedding(apex_device):
     assert model.pos_embd.shape == (40, img_resolution, img_resolution)
 
 
-@requires_module("apex")
+@requires_module("apex.contrib.group_norm")
 def test_fails_if_grid_is_invalid(apex_device):
     """Test the positional embedding options. "linear" gridtype only support 2 channels, and N_grid_channels in "sinusoidal" should be a factor of 4"""
     img_resolution = 16
@@ -198,7 +198,7 @@ def test_fails_if_grid_is_invalid(apex_device):
         ).to(memory_format=torch.channels_last)
 
 
-@requires_module("apex")
+@requires_module("apex.contrib.group_norm")
 def test_song_unet_optims(apex_device):
     """Test Song UNet optimizations"""
 
@@ -245,7 +245,7 @@ def test_song_unet_optims(apex_device):
         assert common.validate_combo_optims(model, (*invar,))
 
 
-@requires_module("apex")
+@requires_module("apex.contrib.group_norm")
 def test_song_unet_checkpoint(apex_device):
     """Test Song UNet checkpoint save/load"""
 
@@ -288,7 +288,7 @@ def test_song_unet_checkpoint(apex_device):
     )
 
 
-@requires_module("apex")
+@requires_module("apex.contrib.group_norm")
 @common.check_ort_version()
 def test_son_unet_deploy(apex_device):
     """Test Song UNet deployment support"""

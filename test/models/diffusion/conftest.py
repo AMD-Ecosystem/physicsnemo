@@ -20,9 +20,7 @@ import pytest
 import torch
 import torch._dynamo
 
-from physicsnemo.core.version_check import check_version_spec
-
-_APEX_AVAILABLE = check_version_spec("apex", hard_fail=False)
+from physicsnemo.nn.module.group_norm import _is_apex_available as _APEX_AVAILABLE
 
 _GLOBAL_SEED = 42
 
@@ -141,7 +139,7 @@ def apex_device(request, device):
     # Validate apex availability and device compatibility
     if use_apex_gn:
         if not _APEX_AVAILABLE:
-            pytest.skip("apex>=0.9.10.dev0 is not installed")
+            pytest.skip("apex GroupNorm (apex.contrib.group_norm) is not installed")
         if device == "cpu":
             pytest.skip("apex group norm not supported on CPU")
 
