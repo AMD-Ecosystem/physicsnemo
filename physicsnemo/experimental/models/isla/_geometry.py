@@ -1073,7 +1073,9 @@ _WARP_ROUND = 16
 
 @wp.func_native(
     """
-#if defined(__CUDA_ARCH__)
+#if defined(__HIP_DEVICE_COMPILE__)
+    return __popcll(__ballot(flag != 0));
+#elif defined(__CUDA_ARCH__)
     return __popc(__ballot_sync(0xffffffffu, flag != 0));
 #else
     return flag != 0;
@@ -1081,8 +1083,9 @@ _WARP_ROUND = 16
 """
 )
 def _warp_count(flag: wp.int32) -> wp.int32:
-    """How many threads of the calling warp have ``flag`` set; all 32 of them must
-    call it together. On the CPU a thread is its own warp."""
+    """How many threads of the calling warp have ``flag`` set; all of them (32, or
+    the 32 or 64 of an AMD wavefront) must call it together. On the CPU a thread is
+    its own warp."""
     ...
 
 
