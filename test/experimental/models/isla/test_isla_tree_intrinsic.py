@@ -703,7 +703,15 @@ def test_intrinsic_walk_is_the_box_walk_certified(
     p32 = torch.nn.functional.pad(p32.float(), (0, 3 - d))
     exact = world.double() - f.group_origin[tree[at_nodes]]
     exact = torch.nn.functional.pad(exact, (0, 3 - d))
-    loose = _unmargined(p32, at_nodes, f.box_walk["table"])
+    ### ROCm's reduced-precision float32 products truncate their inputs, which biases
+    ### the unmargined distances low, so the control takes IEEE float32 products there.
+    precision = torch.get_float32_matmul_precision()
+    if torch.version.hip is not None:
+        torch.set_float32_matmul_precision("highest")
+    try:
+        loose = _unmargined(p32, at_nodes, f.box_walk["table"])
+    finally:
+        torch.set_float32_matmul_precision(precision)
     wrong = loose & ~(
         THETA * _exact_distance(exact, at_nodes, bounds) > d_eff[at_nodes]
     )
