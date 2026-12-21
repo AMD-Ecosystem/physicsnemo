@@ -224,7 +224,8 @@ def test_custom_ops_registered_without_cuda():
         "assert torch.mean in ShardTensor._function_registry\n"
         "assert torch.unbind in ShardTensor._function_registry\n"
     )
-    env = {**os.environ, "CUDA_VISIBLE_DEVICES": ""}
+    # HIP_VISIBLE_DEVICES, when set, takes precedence on ROCm.
+    env = {**os.environ, "CUDA_VISIBLE_DEVICES": "", "HIP_VISIBLE_DEVICES": ""}
     result = subprocess.run(  # noqa: S603 - interpreter and snippet are test constants
         [sys.executable, "-c", code], env=env, capture_output=True, text=True
     )
