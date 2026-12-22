@@ -27,10 +27,12 @@ def cgns_data_dir(nfs_data_dir):
     return nfs_data_dir.joinpath("datasets/sample_formats")
 
 
-@requires_module(["vtk", "warp", "nvidia.dali"])
+@requires_module(["vtk", "warp"])
 @pytest.mark.parametrize("device", ["cuda", "cpu"])
 def test_mesh_datapipe(device, tmp_path, pytestconfig):
     """Tests the MeshDatapipe class with VTP and VTU files."""
+
+    pytest.importorskip("nvidia.dali")
 
     import vtk
 
