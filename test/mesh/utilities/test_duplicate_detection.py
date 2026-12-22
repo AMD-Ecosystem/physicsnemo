@@ -206,14 +206,16 @@ def test_contended_pairs_on_cuda_match_the_torch_loop(
     implementation, monkeypatch
 ) -> None:
     """About a million random pairs on 2**18 elements, which form one large component
-    whose root many threads hook into at once."""
+    whose root many threads hook into at once, labelled several times in a row
+    (later calls reuse the memory of earlier ones)."""
     if implementation == "torch":
         pytest.skip("compares the Warp union-find with the torch loop")
     generator = torch.Generator().manual_seed(0)
     pairs = torch.randint(0, 2**18, (2**20, 2), generator=generator).cuda()
 
-    labels = vectorized_connected_components(pairs, 2**18)
+    labels = [vectorized_connected_components(pairs, 2**18) for _ in range(5)]
     monkeypatch.setattr(_duplicate_detection, "_warp_available", lambda: False)
     expected = vectorized_connected_components(pairs, 2**18)
 
-    assert torch.equal(labels, expected)
+    for label in labels:
+        assert torch.equal(label, expected)

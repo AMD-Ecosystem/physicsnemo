@@ -21,9 +21,13 @@ host sync and the same code on every device.
    differ, hooks the root of lower rank under the other by a compare-and-swap
    that expects it to still be a root. If another thread hooked it first, the
    thread carries on from the new roots. Its finds split the paths that they
-   walk: each element passed is pointed at its grandparent.
+   walk: each element passed is pointed at its grandparent. Threads may split
+   one element at once with different grandparents, so the split is an atomic
+   exchange: on a GPU with L2 caches that are not coherent with one another
+   (MI300X), racing plain stores can leave a later kernel reading a stale value.
 2. One thread per pair points its two elements, which now share a root,
    straight at it, and puts the smaller index on the root by an atomic minimum.
+   Threads that write one element here all write the same root.
 
 Each element then takes its root's least index; an element in no pair is its own
 root. On CPU, Warp runs a launch's threads one after another, which is one of
@@ -77,7 +81,7 @@ def _find_splitting(parent: wp.array(dtype=wp.int64), x: wp.int64):
     p = parent[x]
     g = parent[p]
     while g != p:
-        parent[x] = g
+        wp.atomic_exch(parent, x, g)
         x = p
         p = g
         g = parent[p]
