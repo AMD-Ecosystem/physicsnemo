@@ -146,9 +146,9 @@ def connected_components(
     low, high = pairs.aminmax()  # the kernels do not check their indices
     torch._assert_async((low >= 0) & (high < n_elements), "pairs out of range")
     parent = torch.arange(n_elements, device=pairs.device)
+    wp.init()
     device, stream = FunctionSpec.warp_launch_context(parent)
     with FunctionSpec.warp_stream_scope(stream):
-        wp.init()
         arrays = [wp.from_torch(x) for x in (pairs.long(), parent, least)]
         for kernel, inputs in ((_union_kernel, arrays[:2]), (_root_kernel, arrays)):
             wp.launch(kernel, len(pairs), inputs, device=device, stream=stream)
