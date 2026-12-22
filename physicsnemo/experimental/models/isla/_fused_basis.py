@@ -45,7 +45,9 @@ The arithmetic is the reference's but for summation order:
   (:func:`_gelu_tables`). That is bitwise what PyTorch's bfloat16 and float16 kernels
   compute: they run the float32 kernel on the upcast input and round. (Triton's
   libdevice ``erf`` differs from CUDA's ``erff`` in the last bit at a few hundred
-  inputs.) The tables are read in the layout of the activations (:func:`_gather`).
+  inputs.) On ROCm the two kernels are compiled apart and can differ in the last bit,
+  so the 16-bit table is PyTorch's 16-bit kernel's own output. The tables are read in
+  the layout of the activations (:func:`_gather`).
 - In float32, GELU is computed from the erf form, to float32 roundoff of PyTorch's.
 - The backward rounds every layer's input gradient to the MLP's dtype, as the
   reference GEMMs' outputs are. Each chunk's weight and bias gradients are float32
@@ -425,13 +427,14 @@ def _gelu_tables(device: torch.device, dtype: torch.dtype) -> tuple[torch.Tensor
     r"""PyTorch's GELU at every value of the 16-bit ``dtype``, indexed by bit pattern.
     The forward's table holds ``gelu(x)`` rounded to ``dtype``. The backward's holds that
     value as float32 beside the float32 factor, GELU's gradient at ``x``, in one 64-bit
-    entry. Both come from PyTorch's float32 kernels on the upcast values, built once per
-    device and dtype."""
+    entry. Both come from PyTorch's float32 kernels on the upcast values (on ROCm,
+    ``gelu(x)`` from its 16-bit kernel), built once per device and dtype."""
     key = (device, dtype)
     if key not in _GELU_TABLES:
         with torch.no_grad(), torch.autocast(device.type, enabled=False):
-            x = torch.arange(1 << 16, dtype=torch.int32, device=device).to(torch.int16).view(dtype).float()
-            f = torch.nn.functional.gelu(x).to(dtype)
+            x16 = torch.arange(1 << 16, dtype=torch.int32, device=device).to(torch.int16).view(dtype)
+            x = x16.float()
+            f = torch.nn.functional.gelu(x16 if torch.version.hip is not None else x).to(dtype)
             ### GELU's gradient by autograd: its backward node runs aten's gelu_backward.
             with torch.enable_grad():
                 xg = x.requires_grad_()

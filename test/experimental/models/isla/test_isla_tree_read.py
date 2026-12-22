@@ -2451,8 +2451,15 @@ def test_fused_basis_gelu_tables_are_pytorchs_gelu_on_every_input(dtype):
     assert torch.equal(f_bwd[ok], f.float()[ok])
     for _ in range(8):
         dy = torch.randn(x.shape, generator=gen, device=dev).mul(4).to(dtype)
-        ref = torch.ops.aten.gelu_backward(dy, x)
-        assert torch.equal((dy.float() * g).to(dtype)[ok], ref[ok])
+        ref = torch.ops.aten.gelu_backward(dy, x)[ok]
+        got = (dy.float() * g).to(dtype)[ok]
+        if torch.version.hip is None:
+            assert torch.equal(got, ref)
+        else:
+            # ROCm's 16-bit gelu_backward kernel rounds about 6e-5 of these products
+            # the other way from its float32 kernel.
+            ulps = (got.view(torch.int16).int() - ref.view(torch.int16).int()).abs()
+            assert bool(((got == ref) | (ulps <= 1)).all())
 
 
 @pytest.mark.cuda
