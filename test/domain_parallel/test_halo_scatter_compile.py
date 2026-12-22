@@ -330,6 +330,6 @@ def test_halo_scatter_symm_mem_equivalence_1d(distributed_mesh, backend):
     if not _symm_mem_capable(distributed_mesh):
         pytest.skip(
             "symmetric memory not usable (needs >=2 P2P/NVSHMEM GPUs; on ROCm, XGMI links "
-            "reported by amdsmi and a passing signal probe)"
+            "between them and a passing signal probe)"
         )
     run_symm_mem_equivalence(distributed_mesh, backend)

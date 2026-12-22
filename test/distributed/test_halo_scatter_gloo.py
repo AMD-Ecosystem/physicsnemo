@@ -506,53 +506,121 @@ def test_select_halo_backend_env_override(monkeypatch) -> None:
         hs.select_halo_backend()
 
 
-@pytest.mark.parametrize(
-    "links, expected",
-    [
-        (["XGMI", "XGMI"], True),
-        (["XGMI", "PCIE"], False),
-        (["UNKNOWN", "XGMI"], False),
-        (["XGMI", RuntimeError("query failed")], False),
-        (None, False),
-    ],
-    ids=["all_xgmi", "one_pcie", "one_unknown", "query_raises", "amdsmi_missing"],
-)
-def test_xgmi_linked_needs_xgmi_to_every_peer(monkeypatch, links, expected) -> None:
-    r"""Anything but an XGMI answer for every peer rules symmetric memory out on ROCm."""
-    from physicsnemo.domain_parallel.shard_utils import halo_scatter
+_PCIE, _XGMI = 2, 4  # HSA_AMD_LINK_INFO_TYPE_* in hsa/hsa_ext_amd.h
 
-    peers = ["0000:02:00.0", "0000:03:00.0"]
 
-    class _LinkType:
-        AMDSMI_LINK_TYPE_PCIE = 1
-        AMDSMI_LINK_TYPE_XGMI = 2
-        AMDSMI_LINK_TYPE_UNKNOWN = 4
+@pytest.mark.parametrize("link, err", [(_XGMI, 0), (_PCIE, 0), (0, 101)])
+def test_hip_link_type_reads_the_loaded_runtime(monkeypatch, link, err) -> None:
+    r"""The query goes through torch's own library without loading one, and a HIP error raises."""
+    from physicsnemo.domain_parallel.shard_utils import halo_scatter as hs
 
-    class _FakeAmdSmi:
-        AmdSmiLinkType = _LinkType
+    opened, cleared = [], []
+
+    class _FakeLib:
+        def __init__(self, name, mode):
+            opened.append((name, mode))
 
         @staticmethod
-        def amdsmi_init():
-            pass
+        def hipExtGetLinkTypeAndHopCount(device, peer, linktype, hopcount):
+            assert (device, peer) == (0, 3)
+            linktype._obj.value, hopcount._obj.value = link, 1
+            return err
 
         @staticmethod
-        def amdsmi_get_processor_handle_from_bdf(bdf):
-            return bdf
+        def hipGetLastError():
+            cleared.append(err)
 
-        @staticmethod
-        def amdsmi_topo_get_link_type(src, dst):
-            link = links[peers.index(dst)]
-            if isinstance(link, Exception):
-                raise link
-            return {"hops": 1, "type": getattr(_LinkType, f"AMDSMI_LINK_TYPE_{link}")}
+    monkeypatch.setattr(hs.ctypes, "CDLL", _FakeLib)
+    if err:
+        with pytest.raises(RuntimeError, match="HIP error 101"):
+            hs._hip_link_type(0, 3)
+    else:
+        assert hs._hip_link_type(0, 3) == link
+    assert opened == [(torch._C.__file__, os.RTLD_NOLOAD)]
+    # Left set, a HIP error would surface in torch's next kernel launch.
+    assert cleared == ([err] if err else [])
 
-    def _import():
-        if links is None:
-            raise ImportError("no amdsmi")
-        return _FakeAmdSmi
 
-    monkeypatch.setattr(halo_scatter, "_import_amdsmi", _import)
-    assert halo_scatter._xgmi_linked("0000:01:00.0", peers) is expected
+# case -> (steps run after the link query, what the one warning names)
+_LINK_CASES = {
+    "all_xgmi": (["rendezvous", "probe"], None),
+    "all_pcie": ([], None),
+    "mixed": ([], "XGMI links only some"),
+    "query_raises_on_one_rank": ([], "no such symbol"),
+    "peer_hidden_from_one_rank": ([], "not visible to rank 2"),
+    "rendezvous_raises_on_one_rank": (["rendezvous"], "no workspace"),
+    "probe_fails": (["rendezvous", "probe"], "lost in the probe"),
+}
+
+
+def _worker_link_agreement(rank: int, world_size: int) -> None:
+    r"""ROCm's transport check with a fake GPU per rank: all ranks must answer alike."""
+    import types
+    import warnings
+
+    from physicsnemo.domain_parallel.shard_utils import halo_scatter as hs
+
+    os.environ["MASTER_ADDR"] = "127.0.0.1"
+    os.environ["MASTER_PORT"] = "29697"
+    dist.init_process_group("gloo", rank=rank, world_size=world_size)
+    group_name = dist.distributed_c10d._get_default_group().group_name
+
+    # Each rank numbers the GPUs differently, so peers must be found by identity.
+    order = [(rank + d) % world_size for d in range(world_size)]
+    case, steps = None, []
+
+    def _device_count():
+        hidden = case == "peer_hidden_from_one_rank" and rank == 2
+        return 1 if hidden else world_size
+
+    def _link_type(device, peer):
+        assert device == 0 and peer != 0
+        if case == "query_raises_on_one_rank" and rank == 1:
+            raise AttributeError("no such symbol")
+        pcie = case == "all_pcie" or (
+            case == "mixed" and {order[device], order[peer]} == {1, 2}
+        )
+        return _PCIE if pcie else _XGMI
+
+    def _rendezvous(name, size):
+        steps.append("rendezvous")
+        if case == "rendezvous_raises_on_one_rank" and rank == 1:
+            raise RuntimeError("no workspace")
+        return object()
+
+    def _probe(handle, pg):
+        steps.append("probe")
+        return case != "probe_fails"
+
+    torch.cuda.device_count = _device_count
+    torch.cuda.current_device = lambda: 0
+    # The agreement tensor is created on the current GPU; these ranks have only the CPU.
+    real_tensor = torch.tensor
+    torch.tensor = lambda *args, device=None, **kw: real_tensor(*args, **kw)
+    hs._gpu_id = lambda device: (0, order[device], 0, "")
+    hs._hip_link_type = _link_type
+    hs._signal_round_trip_ok = _probe
+    symm_mem = types.SimpleNamespace(get_symm_mem_workspace=_rendezvous)
+
+    try:
+        for case, (expected_steps, cause) in _LINK_CASES.items():
+            steps.clear()
+            with warnings.catch_warnings(record=True) as caught:
+                warnings.simplefilter("always")
+                usable = hs._check_symm_mem_rocm(symm_mem, group_name)
+            messages = [str(w.message) for w in caught if "funcol" in str(w.message)]
+            assert usable is (case == "all_xgmi"), case
+            assert steps == expected_steps, case
+            assert len(messages) == int(cause is not None and rank == 0), case
+            assert all(cause in m for m in messages), (case, messages)
+    finally:
+        dist.destroy_process_group()
+
+
+@pytest.mark.timeout(120)
+def test_ranks_agree_on_symm_mem_3ranks() -> None:
+    r"""Only all-XGMI links select symmetric memory; a failure on one rank reaches all."""
+    mp.spawn(_worker_link_agreement, args=(3,), nprocs=3)
 
 
 def test_pack_halo_routing_fixed_cap() -> None:

@@ -27,9 +27,8 @@ changes. Data movement is a pluggable backend chosen by :func:`select_halo_backe
 
 from __future__ import annotations
 
-import importlib.util
+import ctypes
 import os
-import sys
 import time
 import warnings
 from typing import Protocol
@@ -315,38 +314,47 @@ def _resolve_pg(group: object):
     return group
 
 
-def _import_amdsmi():
-    r"""Import ``amdsmi``, also from the pip ROCm SDK, which ships it outside ``sys.path``."""
-    try:
-        import amdsmi
-    except ImportError:
-        spec = importlib.util.find_spec("_rocm_sdk_core")
-        if spec is None:
-            raise
-        path = os.path.join(spec.submodule_search_locations[0], "share", "amd_smi")
-        sys.path.append(path)
-        try:
-            import amdsmi
-        finally:
-            sys.path.remove(path)
-    return amdsmi
+# HSA_AMD_LINK_INFO_TYPE_XGMI in hsa/hsa_ext_amd.h.
+_HSA_LINK_XGMI = 4
 
 
-def _xgmi_linked(bdf: str, peer_bdfs: list[str]) -> bool:
-    r"""Whether ``amdsmi`` reports an XGMI link from the GPU at PCI address *bdf* to every
-    peer; ``False`` for any other link type and when ``amdsmi`` is missing or fails."""
-    try:
-        amdsmi = _import_amdsmi()
-        amdsmi.amdsmi_init()
-        gpu = amdsmi.amdsmi_get_processor_handle_from_bdf(bdf)
-        xgmi = amdsmi.AmdSmiLinkType.AMDSMI_LINK_TYPE_XGMI
-        for peer_bdf in peer_bdfs:
-            peer = amdsmi.amdsmi_get_processor_handle_from_bdf(peer_bdf)
-            if amdsmi.amdsmi_topo_get_link_type(gpu, peer)["type"] != xgmi:
-                return False
-        return True
-    except Exception:
-        return False
+def _hip_link_type(device: int, peer: int) -> int:
+    r"""HSA link type between two visible GPUs, asked of the HIP runtime torch has loaded."""
+    # A symbol lookup on torch's extension module also searches the libraries it depends
+    # on, so this reaches torch's own runtime; RTLD_NOLOAD never loads another copy.
+    hip = ctypes.CDLL(torch._C.__file__, mode=os.RTLD_NOLOAD)
+    link, hops = ctypes.c_uint32(), ctypes.c_uint32()
+    err = hip.hipExtGetLinkTypeAndHopCount(
+        device, peer, ctypes.byref(link), ctypes.byref(hops)
+    )
+    if err != 0:
+        # HIP keeps the error for this thread, and torch would raise it from its next
+        # kernel launch; reading it clears it.
+        hip.hipGetLastError()
+        raise RuntimeError(
+            f"hipExtGetLinkTypeAndHopCount({device}, {peer}) returned HIP error {err}"
+        )
+    return link.value
+
+
+def _gpu_id(device: int) -> tuple:
+    r"""Identity of a visible GPU that other processes on the node can compare."""
+    p = torch.cuda.get_device_properties(device)
+    return (p.pci_domain_id, p.pci_bus_id, p.pci_device_id, str(p.uuid))
+
+
+def _peer_link_types(gpu_ids: list[tuple], rank: int) -> list[int]:
+    r"""Link type from this rank's GPU to every peer's. Ranks may number the GPUs
+    differently, so peers are found by identity."""
+    visible = [_gpu_id(d) for d in range(torch.cuda.device_count())]
+    links = []
+    for peer, gpu_id in enumerate(gpu_ids):
+        if peer == rank:
+            continue
+        if gpu_id not in visible:
+            raise RuntimeError(f"the GPU of rank {peer} is not visible to rank {rank}")
+        links.append(_hip_link_type(torch.cuda.current_device(), visible.index(gpu_id)))
+    return links
 
 
 def _all_ranks(ok: bool, pg) -> bool:
@@ -356,16 +364,39 @@ def _all_ranks(ok: bool, pg) -> bool:
     return bool(flag.item())
 
 
+def _warn_funcol(cause: str, pg) -> None:
+    r"""Say once per group, on its rank 0, why symmetric memory was not selected."""
+    if dist.get_rank(pg) == 0:
+        warnings.warn(
+            f"halo exchanges use the funcol backend, not symmetric memory: {cause}. "
+            "PHYSICSNEMO_HALO_BACKEND overrides the choice.",
+            stacklevel=2,
+        )
+
+
 def _group_is_xgmi(pg) -> bool:
-    r"""Collective check that XGMI links every pair of GPUs in the single-node group *pg*."""
-    props = torch.cuda.get_device_properties(torch.cuda.current_device())
-    bdf = (
-        f"{props.pci_domain_id:04x}:{props.pci_bus_id:02x}:{props.pci_device_id:02x}.0"
-    )
-    bdfs: list[str] = [""] * dist.get_world_size(pg)
-    dist.all_gather_object(bdfs, bdf, group=pg)
-    rank = dist.get_rank(pg)
-    return _all_ranks(_xgmi_linked(bdf, bdfs[:rank] + bdfs[rank + 1 :]), pg)
+    r"""Collective check that XGMI links every pair of GPUs in the single-node group *pg*.
+    Warns when a query failed or only some of the links are XGMI."""
+    rank, world = dist.get_rank(pg), dist.get_world_size(pg)
+    gpu_ids: list = [None] * world
+    dist.all_gather_object(gpu_ids, _gpu_id(torch.cuda.current_device()), group=pg)
+    links, error = [], None
+    try:
+        links = _peer_link_types(gpu_ids, rank)
+    except Exception as exc:
+        error = f"{type(exc).__name__}: {exc}"
+    if _all_ranks(error is None and all(t == _HSA_LINK_XGMI for t in links), pg):
+        return True
+
+    answers: list = [None] * world
+    dist.all_gather_object(answers, (links, error), group=pg)
+    cause = next((e for _, e in answers if e is not None), None)
+    types = sorted({t for ts, _ in answers for t in ts})
+    if cause is None and _HSA_LINK_XGMI in types:
+        cause = f"XGMI links only some of the group's GPUs (HSA link types {types})"
+    if cause is not None:
+        _warn_funcol(cause, pg)
+    return False
 
 
 # A host that drops signals can still deliver some, so the probe repeats its handshake.
@@ -426,8 +457,9 @@ def _signal_round_trip_ok(handle, pg) -> bool:
     if not stuck:
         stream.synchronize()
     ok = _all_ranks(ok, pg)
-    # A released put can still land in a peer's pad, so each rank clears its own only once
-    # every rank's signals have settled, and nobody signals again before all are clear.
+    # A released put can still land in a peer's pad, so each rank clears its own only after
+    # every rank has finished above, and nobody signals again before all are clear. A put
+    # that is still stuck can land after the clear; the warning below covers that.
     pad(rank)[world * ch :].zero_()
     torch.cuda.current_stream().synchronize()
     dist.barrier(group=pg)
@@ -449,11 +481,21 @@ def _check_symm_mem_rocm(symm_mem, group_name: str) -> bool:
     pg = dist.distributed_c10d._resolve_process_group(group_name)
     if not _group_is_xgmi(pg):
         return False
+    handle, error = None, None
     try:
         handle = symm_mem.get_symm_mem_workspace(group_name, 1024)
-    except Exception:
-        handle = None
-    return _all_ranks(handle is not None, pg) and _signal_round_trip_ok(handle, pg)
+    except Exception as exc:
+        error = f"{type(exc).__name__}: {exc}"
+    if not _all_ranks(error is None, pg):
+        errors: list = [None] * dist.get_world_size(pg)
+        dist.all_gather_object(errors, error, group=pg)
+        cause = next(e for e in errors if e is not None)
+        _warn_funcol(f"the workspace rendezvous failed ({cause})", pg)
+        return False
+    if not _signal_round_trip_ok(handle, pg):
+        _warn_funcol("a signal between the GPUs was lost in the probe", pg)
+        return False
+    return True
 
 
 def _check_symm_mem_ipc(symm_mem, group_name: str) -> bool:
