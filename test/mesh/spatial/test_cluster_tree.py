@@ -43,6 +43,9 @@ classic tree-code failure modes.
   ``plan.validate()`` catches corrupted plans.
 """
 
+import subprocess
+import sys
+
 import pytest
 import torch
 from tensordict import TensorDict
@@ -2402,3 +2405,28 @@ def test_warp_node_boxes_are_the_torch_node_boxes(device, split, dtype):
                     assert torch.equal(a.isnan(), b.isnan())
                     assert a.isnan().any()
                     assert _bitwise(a.nan_to_num(), b.nan_to_num())
+
+
+_FRESH_PROCESS_SNIPPET = """
+import torch
+from physicsnemo.mesh.spatial import ClusterTree
+
+ClusterTree.from_points(torch.rand(64, 3, device="cuda"), leaf_size=2)
+"""
+
+
+@pytest.mark.timeout(300)
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="needs a GPU")
+def test_from_points_on_gpu_in_a_fresh_process() -> None:
+    """The first Warp use in a process can be a GPU tree build.
+
+    Other tests in this process initialize Warp, so only a new interpreter shows
+    whether the launch helpers do it themselves.
+    """
+    result = subprocess.run(  # noqa: S603 - interpreter and snippet are test constants
+        [sys.executable, "-c", _FRESH_PROCESS_SNIPPET],
+        capture_output=True,
+        text=True,
+        timeout=300,
+    )
+    assert result.returncode == 0, result.stderr

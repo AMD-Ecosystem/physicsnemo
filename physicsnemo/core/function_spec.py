@@ -737,6 +737,8 @@ class FunctionSpec:
             wp = importlib.import_module("warp")
         except ImportError as exc:
             raise ImportError("warp is not available") from exc
+        # stream_from_torch needs an initialized Warp; repeat calls return at once.
+        wp.init()
         if tensor.device.type == "cuda":
             stream = wp.stream_from_torch(torch.cuda.current_stream(tensor.device))
             device = None

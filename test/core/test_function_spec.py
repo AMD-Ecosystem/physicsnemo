@@ -323,7 +323,13 @@ def test_fallback_warning_once():
 def test_warp_launch_context(monkeypatch, device):
     # Dummy Warp is to avoid actually importing Warp.
     class DummyWarp:
+        initialized = False
+
+        def init(self):
+            self.initialized = True
+
         def stream_from_torch(self, stream):
+            assert self.initialized
             return f"stream:{stream}"
 
     monkeypatch.setattr(
