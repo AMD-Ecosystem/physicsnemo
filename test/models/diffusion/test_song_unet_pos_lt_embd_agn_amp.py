@@ -22,8 +22,10 @@ from physicsnemo.models.diffusion_unets import SongUNetPosLtEmbd
 from physicsnemo.testing import common
 from physicsnemo.testing.pytest_plugin import requires_module
 
+pytest.importorskip("apex.contrib.group_norm")
 
-@requires_module("apex.contrib.group_norm")
+
+@requires_module("apex")
 def setup_model_learnable_embd(img_resolution, lt_steps, lt_channels, N_pos, seed=0):
     """
     Create a model with similar architecture to CorrDiff (learnable positional
@@ -135,7 +137,7 @@ def generate_data_no_patches(H, W, device):
     return input_image, noise_label, class_label, lead_time_label, global_index
 
 
-@requires_module("apex.contrib.group_norm")
+@requires_module("apex")
 def test_song_unet_constructor(apex_device):
     """
     Test the SongUNetPosLtEmbd constructor for different architectures and shapes.
@@ -188,7 +190,7 @@ def test_song_unet_constructor(apex_device):
 
 
 # TODO: duplicate tests for model.eval()
-@requires_module("apex.contrib.group_norm")
+@requires_module("apex")
 def test_song_unet_forward_no_patches(apex_device):
     """
     Test the forward method of the SongUNetPosLtEmbd for different architectures
@@ -255,7 +257,7 @@ def test_song_unet_forward_no_patches(apex_device):
 
 
 # TODO: duplicate tests for model.eval() mode
-@requires_module("apex.contrib.group_norm")
+@requires_module("apex")
 def test_song_unet_forward_with_patches(apex_device):
     """
     Test the forward method of the SongUNetPosLtEmbd for different architectures
@@ -321,7 +323,7 @@ def test_song_unet_forward_with_patches(apex_device):
     return
 
 
-@requires_module("apex.contrib.group_norm")
+@requires_module("apex")
 def test_song_unet_positional_embedding_indexing_no_patches(apex_device):
     """
     Test for positional_embedding_indexing method. Does not use patches (i.e.
@@ -349,7 +351,7 @@ def test_song_unet_positional_embedding_indexing_no_patches(apex_device):
     # TODO: add non-regression tests for other architectures
 
 
-@requires_module("apex.contrib.group_norm")
+@requires_module("apex")
 def test_song_unet_positional_embedding_indexing_with_patches(apex_device):
     """
     Test for positional_embedding_indexing method. Uses patches (i.e. input image
@@ -377,7 +379,7 @@ def test_song_unet_positional_embedding_indexing_with_patches(apex_device):
     # TODO: add non-regression tests for other architectures
 
 
-@requires_module("apex.contrib.group_norm")
+@requires_module("apex")
 def test_song_unet_optims_no_patches(apex_device):
     """Test SongUNetPosLtEmbd optimizations (CUDA graphs, JIT, AMP). Uses input
     data without patches (i.e. the entire global image)."""
@@ -406,7 +408,7 @@ def test_song_unet_optims_no_patches(apex_device):
         assert common.validate_amp(model, (*invar,))
 
 
-@requires_module("apex.contrib.group_norm")
+@requires_module("apex")
 def test_song_unet_optims_with_patches(apex_device):
     """Test SongUNetPosLtEmbd optimizations (CUDA graphs, JIT, AMP). Uses input
     data with patches (i.e. input image is only a subset of the global image)."""
@@ -436,7 +438,7 @@ def test_song_unet_optims_with_patches(apex_device):
         assert common.validate_amp(model, (*invar,))
 
 
-@requires_module("apex.contrib.group_norm")
+@requires_module("apex")
 def test_song_unet_checkpoint_no_patches(apex_device):
     """Test SongUNetPosLtEmbd checkpoint save/load for different
     architectures. Uses input data without patches (i.e. input image is the
@@ -511,7 +513,7 @@ def test_song_unet_checkpoint_no_patches(apex_device):
     return
 
 
-@requires_module("apex.contrib.group_norm")
+@requires_module("apex")
 def test_song_unet_checkpoint_with_patches(apex_device):
     """Test SongUNetPosLtEmbd checkpoint save/load for different
     architectures. Uses input data with patches (i.e. input image is only a
@@ -587,7 +589,7 @@ def test_song_unet_checkpoint_with_patches(apex_device):
 
 
 @common.check_ort_version()
-@requires_module("apex.contrib.group_norm")
+@requires_module("apex")
 def test_son_unet_deploy(apex_device):
     """Test Song UNet deployment support"""
 

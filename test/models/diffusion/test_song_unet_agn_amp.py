@@ -22,8 +22,10 @@ from physicsnemo.models.diffusion_unets import SongUNet as UNet
 from physicsnemo.testing import common
 from physicsnemo.testing.pytest_plugin import requires_module
 
+pytest.importorskip("apex.contrib.group_norm")
 
-@requires_module("apex.contrib.group_norm")
+
+@requires_module("apex")
 def test_song_unet_constructor(apex_device):
     """Test the Song UNet constructor options"""
 
@@ -180,7 +182,7 @@ def test_song_unet_constructor(apex_device):
         pass
 
 
-@requires_module("apex.contrib.group_norm")
+@requires_module("apex")
 def test_song_unet_optims(apex_device):
     """Test Song UNet optimizations"""
 
@@ -228,7 +230,7 @@ def test_song_unet_optims(apex_device):
         assert common.validate_combo_optims(model, (*invar,))
 
 
-@requires_module("apex.contrib.group_norm")
+@requires_module("apex")
 def test_song_unet_checkpoint(apex_device):
     """Test Song UNet checkpoint save/load"""
 
@@ -270,7 +272,7 @@ def test_song_unet_checkpoint(apex_device):
     )
 
 
-@requires_module("apex.contrib.group_norm")
+@requires_module("apex")
 @common.check_ort_version()
 def test_son_unet_deploy(apex_device):
     """Test Song UNet deployment support"""
