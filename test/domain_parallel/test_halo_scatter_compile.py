@@ -257,7 +257,7 @@ def _symm_mem_capable(mesh):
     except Exception:
         return False
     if torch.version.hip is not None:
-        # The rendezvous alone does not prove that peers' signals arrive on ROCm.
+        # ROCm also needs XGMI links: over PCIe a rendezvoused workspace can lose signals.
         from physicsnemo.domain_parallel.shard_utils.halo_scatter import (
             _symm_mem_usable,
         )
@@ -328,5 +328,8 @@ def run_symm_mem_equivalence(mesh, backend, n_owned=6, lend=2, feat=4):
 @pytest.mark.parametrize("backend", ["aot_eager", "inductor"])
 def test_halo_scatter_symm_mem_equivalence_1d(distributed_mesh, backend):
     if not _symm_mem_capable(distributed_mesh):
-        pytest.skip("symmetric memory (>=2 P2P/NVSHMEM GPUs) not available")
+        pytest.skip(
+            "symmetric memory not usable (needs >=2 P2P/NVSHMEM GPUs; on ROCm, XGMI links "
+            "reported by amdsmi and a passing signal probe)"
+        )
     run_symm_mem_equivalence(distributed_mesh, backend)

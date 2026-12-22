@@ -27,7 +27,9 @@ changes. Data movement is a pluggable backend chosen by :func:`select_halo_backe
 
 from __future__ import annotations
 
+import importlib.util
 import os
+import sys
 import time
 import warnings
 from typing import Protocol
@@ -313,24 +315,77 @@ def _resolve_pg(group: object):
     return group
 
 
+def _import_amdsmi():
+    r"""Import ``amdsmi``, also from the pip ROCm SDK, which ships it outside ``sys.path``."""
+    try:
+        import amdsmi
+    except ImportError:
+        spec = importlib.util.find_spec("_rocm_sdk_core")
+        if spec is None:
+            raise
+        path = os.path.join(spec.submodule_search_locations[0], "share", "amd_smi")
+        sys.path.append(path)
+        try:
+            import amdsmi
+        finally:
+            sys.path.remove(path)
+    return amdsmi
+
+
+def _xgmi_linked(bdf: str, peer_bdfs: list[str]) -> bool:
+    r"""Whether ``amdsmi`` reports an XGMI link from the GPU at PCI address *bdf* to every
+    peer; ``False`` for any other link type and when ``amdsmi`` is missing or fails."""
+    try:
+        amdsmi = _import_amdsmi()
+        amdsmi.amdsmi_init()
+        gpu = amdsmi.amdsmi_get_processor_handle_from_bdf(bdf)
+        xgmi = amdsmi.AmdSmiLinkType.AMDSMI_LINK_TYPE_XGMI
+        for peer_bdf in peer_bdfs:
+            peer = amdsmi.amdsmi_get_processor_handle_from_bdf(peer_bdf)
+            if amdsmi.amdsmi_topo_get_link_type(gpu, peer)["type"] != xgmi:
+                return False
+        return True
+    except Exception:
+        return False
+
+
+def _all_ranks(ok: bool, pg) -> bool:
+    r"""Collective logical AND, so every rank of *pg* takes the same branch."""
+    flag = torch.tensor([int(ok)], device=torch.cuda.current_device())
+    dist.all_reduce(flag, op=dist.ReduceOp.MIN, group=pg)
+    return bool(flag.item())
+
+
+def _group_is_xgmi(pg) -> bool:
+    r"""Collective check that XGMI links every pair of GPUs in the single-node group *pg*."""
+    props = torch.cuda.get_device_properties(torch.cuda.current_device())
+    bdf = (
+        f"{props.pci_domain_id:04x}:{props.pci_bus_id:02x}:{props.pci_device_id:02x}.0"
+    )
+    bdfs: list[str] = [""] * dist.get_world_size(pg)
+    dist.all_gather_object(bdfs, bdf, group=pg)
+    rank = dist.get_rank(pg)
+    return _all_ranks(_xgmi_linked(bdf, bdfs[:rank] + bdfs[rank + 1 :]), pg)
+
+
 # A host that drops signals can still deliver some, so the probe repeats its handshake.
 _SIGNAL_PROBE_ROUNDS = 4
 _SIGNAL_PROBE_TIMEOUT_S = 10.0
 
 
-def _signal_round_trip_ok(handle, group_name: str) -> bool:
+def _signal_round_trip_ok(handle, pg) -> bool:
     r"""Collective, bounded ``put_signal`` / ``wait_signal`` round trips with every peer.
 
     Some peer-to-peer setups (two RDNA3 GPUs over PCIe) rendezvous a workspace but a GPU
-    never observes a peer's write to its signal pad, so a wait spins forever. A signal
-    still pending at the deadline is released by hand (a wait by setting its own slot, a
-    put by clearing the peer's), and the result is agreed across ranks so every rank
-    picks the same transport.
+    can miss a peer's write to its signal pad, so a wait spins forever. The loss is
+    intermittent: a failed probe rules the transport out, a passed one does not prove it.
+    A signal still pending at the deadline is released by hand (a wait by setting its own
+    slot, a put by clearing the peer's), and the result is agreed across ranks so every
+    rank picks the same transport.
     """
     rank, world = handle.rank, handle.world_size
     peers = [p for p in range(world) if p != rank]
     ch = _REV_READY
-    pg = dist.distributed_c10d._resolve_process_group(group_name)
 
     def pad(owner):
         return handle.get_signal_pad(owner, (world * (ch + 1),), torch.uint32)
@@ -359,36 +414,57 @@ def _signal_round_trip_ok(handle, group_name: str) -> bool:
             time.sleep(0.001)
         return True
 
-    ok = True
+    ok, stuck = True, False
     for slot, value, event in steps:
         if _settled(event, _SIGNAL_PROBE_TIMEOUT_S if ok else 0.0):
             continue
         ok = False
         slot.fill_(value)
         if not _settled(event, _SIGNAL_PROBE_TIMEOUT_S):
-            warnings.warn(
-                "symmetric-memory signal probe could not release a pending signal; "
-                "set PHYSICSNEMO_HALO_BACKEND=funcol.",
-                stacklevel=2,
-            )
+            stuck = True
             break
-    else:
+    if not stuck:
         stream.synchronize()
-        pad(rank)[world * ch :].zero_()
-    flag = torch.tensor([int(ok)], device=torch.cuda.current_device())
-    dist.all_reduce(flag, op=dist.ReduceOp.MIN, group=pg)
-    return bool(flag.item())
+    ok = _all_ranks(ok, pg)
+    # A released put can still land in a peer's pad, so each rank clears its own only once
+    # every rank's signals have settled, and nobody signals again before all are clear.
+    pad(rank)[world * ch :].zero_()
+    torch.cuda.current_stream().synchronize()
+    dist.barrier(group=pg)
+    if stuck:
+        warnings.warn(
+            "the symmetric-memory signal probe left a kernel spinning on "
+            f"cuda:{torch.cuda.current_device()} that it could not release; a later "
+            "torch.cuda.synchronize() or process exit can hang. Restart with "
+            "PHYSICSNEMO_HALO_BACKEND=funcol, which skips the probe.",
+            stacklevel=2,
+        )
+    return ok
+
+
+def _check_symm_mem_rocm(symm_mem, group_name: str) -> bool:
+    r"""ROCm side of :func:`_check_symm_mem_ipc`: XGMI links between all peers, then the
+    rendezvous, then a signal probe. Each step is agreed across ranks, and an error in a
+    collective raises rather than letting ranks pick different transports."""
+    pg = dist.distributed_c10d._resolve_process_group(group_name)
+    if not _group_is_xgmi(pg):
+        return False
+    try:
+        handle = symm_mem.get_symm_mem_workspace(group_name, 1024)
+    except Exception:
+        handle = None
+    return _all_ranks(handle is not None, pg) and _signal_round_trip_ok(handle, pg)
 
 
 def _check_symm_mem_ipc(symm_mem, group_name: str) -> bool:
     r"""Collective check that a symmetric workspace can be rendezvoused for *group_name*
-    (CUDA-IPC / P2P available) and, on ROCm, that peers' signals arrive; every rank must
-    call it together."""
+    (CUDA-IPC / P2P available); every rank must call it together. ROCm needs more than the
+    rendezvous, see :func:`_check_symm_mem_rocm`."""
+    if torch.version.hip is not None:
+        return _check_symm_mem_rocm(symm_mem, group_name)
     try:
         with torch.cuda.device(torch.cuda.current_device()):
-            handle = symm_mem.get_symm_mem_workspace(group_name, 1024)
-            if torch.version.hip is not None:
-                return _signal_round_trip_ok(handle, group_name)
+            symm_mem.get_symm_mem_workspace(group_name, 1024)
         return True
     except Exception:  # pragma: no cover - runs only on real multi-GPU hardware
         return False
@@ -397,7 +473,8 @@ def _check_symm_mem_ipc(symm_mem, group_name: str) -> bool:
 def _symm_mem_usable(group: object) -> bool:
     r"""Whether the symmetric-memory transport is auto-selectable for *group*: gated on a
     NCCL group plus a cached, per-group symmetric-workspace rendezvous check (which fails
-    cleanly cross-node, where funcol is the always-correct fallback)."""
+    cleanly cross-node, where funcol is the always-correct fallback). On ROCm the GPUs must
+    also be linked by XGMI and pass a signal probe."""
     if not torch.cuda.is_available():
         return False
     try:

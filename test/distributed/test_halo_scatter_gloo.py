@@ -506,6 +506,55 @@ def test_select_halo_backend_env_override(monkeypatch) -> None:
         hs.select_halo_backend()
 
 
+@pytest.mark.parametrize(
+    "links, expected",
+    [
+        (["XGMI", "XGMI"], True),
+        (["XGMI", "PCIE"], False),
+        (["UNKNOWN", "XGMI"], False),
+        (["XGMI", RuntimeError("query failed")], False),
+        (None, False),
+    ],
+    ids=["all_xgmi", "one_pcie", "one_unknown", "query_raises", "amdsmi_missing"],
+)
+def test_xgmi_linked_needs_xgmi_to_every_peer(monkeypatch, links, expected) -> None:
+    r"""Anything but an XGMI answer for every peer rules symmetric memory out on ROCm."""
+    from physicsnemo.domain_parallel.shard_utils import halo_scatter
+
+    peers = ["0000:02:00.0", "0000:03:00.0"]
+
+    class _LinkType:
+        AMDSMI_LINK_TYPE_PCIE = 1
+        AMDSMI_LINK_TYPE_XGMI = 2
+        AMDSMI_LINK_TYPE_UNKNOWN = 4
+
+    class _FakeAmdSmi:
+        AmdSmiLinkType = _LinkType
+
+        @staticmethod
+        def amdsmi_init():
+            pass
+
+        @staticmethod
+        def amdsmi_get_processor_handle_from_bdf(bdf):
+            return bdf
+
+        @staticmethod
+        def amdsmi_topo_get_link_type(src, dst):
+            link = links[peers.index(dst)]
+            if isinstance(link, Exception):
+                raise link
+            return {"hops": 1, "type": getattr(_LinkType, f"AMDSMI_LINK_TYPE_{link}")}
+
+    def _import():
+        if links is None:
+            raise ImportError("no amdsmi")
+        return _FakeAmdSmi
+
+    monkeypatch.setattr(halo_scatter, "_import_amdsmi", _import)
+    assert halo_scatter._xgmi_linked("0000:01:00.0", peers) is expected
+
+
 def test_pack_halo_routing_fixed_cap() -> None:
     """``cap`` pads packed routing to a constant length; ``_unpack_halo_routing`` recovers it exactly."""
     from physicsnemo.domain_parallel.shard_utils.halo_scatter import (
