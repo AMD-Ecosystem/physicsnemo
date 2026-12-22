@@ -254,9 +254,17 @@ def _symm_mem_capable(mesh):
 
         with torch.cuda.device(DistributedManager().device):
             sm.get_symm_mem_workspace(mesh.get_group().group_name, 1024)
-        return True
     except Exception:
         return False
+    if torch.version.hip is not None:
+        # The rendezvous alone does not prove that peers' signals arrive on ROCm.
+        from physicsnemo.domain_parallel.shard_utils.halo_scatter import (
+            _symm_mem_usable,
+        )
+
+        with torch.cuda.device(DistributedManager().device):
+            return _symm_mem_usable(mesh)
+    return True
 
 
 def run_symm_mem_equivalence(mesh, backend, n_owned=6, lend=2, feat=4):

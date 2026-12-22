@@ -28,6 +28,8 @@ changes. Data movement is a pluggable backend chosen by :func:`select_halo_backe
 from __future__ import annotations
 
 import os
+import time
+import warnings
 from typing import Protocol
 
 import torch
@@ -311,12 +313,82 @@ def _resolve_pg(group: object):
     return group
 
 
+# A host that drops signals can still deliver some, so the probe repeats its handshake.
+_SIGNAL_PROBE_ROUNDS = 4
+_SIGNAL_PROBE_TIMEOUT_S = 10.0
+
+
+def _signal_round_trip_ok(handle, group_name: str) -> bool:
+    r"""Collective, bounded ``put_signal`` / ``wait_signal`` round trips with every peer.
+
+    Some peer-to-peer setups (two RDNA3 GPUs over PCIe) rendezvous a workspace but a GPU
+    never observes a peer's write to its signal pad, so a wait spins forever. A signal
+    still pending at the deadline is released by hand (a wait by setting its own slot, a
+    put by clearing the peer's), and the result is agreed across ranks so every rank
+    picks the same transport.
+    """
+    rank, world = handle.rank, handle.world_size
+    peers = [p for p in range(world) if p != rank]
+    ch = _REV_READY
+    pg = dist.distributed_c10d._resolve_process_group(group_name)
+
+    def pad(owner):
+        return handle.get_signal_pad(owner, (world * (ch + 1),), torch.uint32)
+
+    # Each step is (signal slot, the value that releases it, completion event): a put
+    # spins until the peer's slot is 0, a wait until its own slot is 1.
+    dist.barrier(group=pg)
+    stream = torch.cuda.Stream()
+    steps = []
+    with torch.cuda.stream(stream):
+        for _ in range(_SIGNAL_PROBE_ROUNDS):
+            for p in peers:
+                handle.put_signal(p, channel=ch)
+                steps.append((pad(p)[world * ch + rank], 0, torch.cuda.Event()))
+                steps[-1][2].record()
+            for p in peers:
+                handle.wait_signal(p, channel=ch)
+                steps.append((pad(rank)[world * ch + p], 1, torch.cuda.Event()))
+                steps[-1][2].record()
+
+    def _settled(event, seconds):
+        deadline = time.monotonic() + seconds
+        while not event.query():
+            if time.monotonic() > deadline:
+                return False
+            time.sleep(0.001)
+        return True
+
+    ok = True
+    for slot, value, event in steps:
+        if _settled(event, _SIGNAL_PROBE_TIMEOUT_S if ok else 0.0):
+            continue
+        ok = False
+        slot.fill_(value)
+        if not _settled(event, _SIGNAL_PROBE_TIMEOUT_S):
+            warnings.warn(
+                "symmetric-memory signal probe could not release a pending signal; "
+                "set PHYSICSNEMO_HALO_BACKEND=funcol.",
+                stacklevel=2,
+            )
+            break
+    else:
+        stream.synchronize()
+        pad(rank)[world * ch :].zero_()
+    flag = torch.tensor([int(ok)], device=torch.cuda.current_device())
+    dist.all_reduce(flag, op=dist.ReduceOp.MIN, group=pg)
+    return bool(flag.item())
+
+
 def _check_symm_mem_ipc(symm_mem, group_name: str) -> bool:
     r"""Collective check that a symmetric workspace can be rendezvoused for *group_name*
-    (CUDA-IPC / P2P available); every rank must call it together."""
+    (CUDA-IPC / P2P available) and, on ROCm, that peers' signals arrive; every rank must
+    call it together."""
     try:
         with torch.cuda.device(torch.cuda.current_device()):
-            symm_mem.get_symm_mem_workspace(group_name, 1024)
+            handle = symm_mem.get_symm_mem_workspace(group_name, 1024)
+            if torch.version.hip is not None:
+                return _signal_round_trip_ok(handle, group_name)
         return True
     except Exception:  # pragma: no cover - runs only on real multi-GPU hardware
         return False
